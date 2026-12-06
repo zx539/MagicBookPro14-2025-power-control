@@ -1,0 +1,32 @@
+.battery-hero {
+  padding: 18px 20px;
+  background-image: linear-gradient(135deg,
+    color-mix(in srgb, var(--accent-bg-color) 16%, var(--card-bg-color)),
+    var(--card-bg-color) 78%);
+}
+
+.battery-capacity {
+  font-size: 2.75rem;
+  font-weight: 800;
+}
+
+.battery-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.battery-progress trough,
+.battery-progress progress {
+  min-height: 8px;
+  border-radius: 999px;
+}
+
+.battery-metric,
+.battery-monitor {
+  padding: 14px 16px;
+}
+
+@media (prefers-contrast: more) {
+  .battery-hero {
+    background-image: none;
+  }
+}
