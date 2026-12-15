@@ -23,7 +23,10 @@ def main() -> None:
         data = Path.home() / '.local/share'
     app = data / 'honor-battery-limit'
     app.mkdir(parents=True, exist_ok=True)
-    for name in ('power_control.py', 'charge_control.py', 'charge_observation.py', 'setting_store.py', 'style.css'):
+    for name in (
+        'power_control.py', 'power_profiles.py', 'charge_control.py',
+        'charge_observation.py', 'setting_store.py', 'style.css',
+    ):
         if not (app / name).exists() or not (app / name).samefile(source / name):
             copyfile(source / name, app / name)
 
@@ -35,7 +38,7 @@ def main() -> None:
         'Name=HONOR Battery Limit\n'
         'Name[zh_CN]=荣耀充电上限\n'
         'Comment=Adjust and observe the charging limit on the HONOR MagicBook Pro 14\n'
-        'Comment[zh_CN]=调整并观察荣耀 MagicBook Pro 14 的电池充电上限\n'
+        'Comment[zh_CN]=切换系统电源模式，设置并观察荣耀 MagicBook Pro 14 的充电上限\n'
         f'Exec=/usr/bin/python3 {desktop_exec_arg(app / "power_control.py")}\n'
         'Icon=battery-symbolic\n'
         'Terminal=false\n'

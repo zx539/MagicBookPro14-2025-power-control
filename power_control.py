@@ -17,6 +17,7 @@ from charge_control import (
     read_thresholds, thresholds_for, write_unavailable,
 )
 from charge_observation import Observation, POLL_SECONDS, Status
+from power_profiles import MODES, ProfileError, Profiles, system_profiles
 from setting_store import SettingStore, apply_and_remember
 
 
@@ -87,6 +88,10 @@ class BatteryWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
         super().__init__(application=app, title=APP_NAME, default_width=570, default_height=840)
         self.busy = False
+        self.profile_pending = False
+        self.switching_profile = False
+        self.queued_mode: str | None = None
+        self.closed = False
         self.store = SettingStore.for_user()
         self.last_setting = self.store.load()
         self.observation = Observation()
@@ -142,6 +147,29 @@ class BatteryWindow(Adw.ApplicationWindow):
         metrics.append(cycles_card)
         overview.append(metrics)
         content.append(overview)
+
+        modes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        modes.add_css_class('card')
+        modes.add_css_class('battery-monitor')
+        mode_header = Gtk.Box(spacing=8)
+        mode_header.append(label('电源模式', 'heading'))
+        self.mode_status = label('正在读取…', 'caption', 'dim-label')
+        self.mode_status.set_hexpand(True)
+        self.mode_status.set_xalign(1)
+        mode_header.append(self.mode_status)
+        modes.append(mode_header)
+        choices = Gtk.Box(spacing=8, homogeneous=True)
+        self.mode_buttons = {}
+        for mode, title in MODES.items():
+            button = Gtk.Button(label=title, sensitive=False)
+            button.connect('clicked', lambda _, target: self.load_modes(target), mode)
+            choices.append(button)
+            self.mode_buttons[mode] = button
+        modes.append(choices)
+        self.mode_notice = label('', 'caption', 'warning')
+        self.mode_notice.set_visible(False)
+        modes.append(self.mode_notice)
+        content.append(modes)
 
         group = Adw.PreferencesGroup(title='充电上限')
         self.thresholds = Adw.ActionRow(title='驱动当前值')
@@ -199,8 +227,9 @@ class BatteryWindow(Adw.ApplicationWindow):
         self.poll_source = GLib.timeout_add(POLL_SECONDS * 1000, self.poll)
 
     def on_close(self, _window: Gtk.Window) -> bool:
-        if self.busy:
+        if self.busy or self.switching_profile or self.queued_mode:
             return True
+        self.closed = True
         if self.poll_source:
             GLib.source_remove(self.poll_source)
             self.poll_source = 0
@@ -211,6 +240,7 @@ class BatteryWindow(Adw.ApplicationWindow):
         return GLib.SOURCE_CONTINUE
 
     def refresh(self, *, count: bool = False) -> None:
+        self.load_modes()
         power = read_power()
         health = read_health()
         self.capacity.set_label(f'{power.capacity}%' if power.capacity is not None else '—')
@@ -268,6 +298,56 @@ class BatteryWindow(Adw.ApplicationWindow):
         messages = '\n'.join(dict.fromkeys(filter(None, (self.write_message, self.unavailable))))
         self.notice.set_label(messages)
         self.notice.set_visible(bool(messages))
+
+    def load_modes(self, requested: str | None = None) -> None:
+        if self.closed or self.switching_profile:
+            return
+        if self.profile_pending:
+            # A click can arrive during a background status refresh.
+            if requested is not None:
+                self.queued_mode = requested
+            return
+        self.profile_pending = True
+        self.switching_profile = requested is not None
+        if requested is not None:
+            self.mode_status.set_label(f'正在切换到{MODES[requested]}…')
+            self.mode_notice.set_visible(False)
+            for button in self.mode_buttons.values():
+                button.set_sensitive(False)
+        Thread(target=self.query_modes, args=(requested,), daemon=True).start()
+
+    def query_modes(self, requested: str | None) -> None:
+        try:
+            state = system_profiles(requested)
+        except ProfileError as exc:
+            GLib.idle_add(self.show_modes, None, requested, str(exc))
+        else:
+            GLib.idle_add(self.show_modes, state, requested, '')
+
+    def show_modes(self, state: Profiles | None, requested: str | None, error: str) -> bool:
+        self.profile_pending = self.switching_profile = False
+        if self.closed:
+            return GLib.SOURCE_REMOVE
+        if self.queued_mode is not None:
+            target, self.queued_mode = self.queued_mode, None
+            self.load_modes(target)
+            return GLib.SOURCE_REMOVE
+        active = state.active if state else None
+        name = MODES.get(active, active) if active else '未知'
+        self.mode_status.set_label(f'当前 · {name}')
+        if state and requested and active != requested:
+            error = f'请求切换到{MODES[requested]}，系统当前仍为{name}。'
+        for mode, button in self.mode_buttons.items():
+            available = state is not None and mode in state.available
+            button.set_sensitive(available and mode != active)
+            button.set_tooltip_text(None if available else '当前无法使用此模式')
+            if mode == active:
+                button.add_css_class('suggested-action')
+            else:
+                button.remove_css_class('suggested-action')
+        self.mode_notice.set_label(error)
+        self.mode_notice.set_visible(bool(error))
+        return GLib.SOURCE_REMOVE
 
     def render_verification(self, message: str, result: Status | None = None) -> None:
         self.verification.set_label(message)
